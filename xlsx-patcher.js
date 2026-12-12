@@ -74,7 +74,7 @@ window.XlsxPatcher = (function () {
     const days = Math.floor(serial);
     const epochMs = is1904
       ? Date.UTC(1904, 0, 1)
-      : Date.UTC(1899, 11, 30); // Accounts for Excel's 1900 leap-year bug (valid for all dates >= 1900-03-01)
+      : Date.UTC(1899, 11, 30);
     const d = new Date(epochMs + days * 86400000);
     return {
       year: d.getUTCFullYear(),
@@ -86,14 +86,12 @@ window.XlsxPatcher = (function () {
     if (!text) return null;
     const cleaned = text.trim().replace(/\./g, ' ').replace(/\s+/g, ' ');
 
-    // Format: 01 12 2026 or 12 2026 or 2026-12-01
     let m = /^(\d{1,2})\s+(\d{1,2})\s+(\d{4})$/.exec(cleaned);
     if (m) return { year: parseInt(m[3], 10), month: parseInt(m[2], 10) };
 
     m = /^(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2})?$/.exec(text.trim());
     if (m) return { year: parseInt(m[1], 10), month: parseInt(m[2], 10) };
 
-    // Format: "Dez 26" or "Dezember 2026"
     m = /^([A-Za-zÄÖÜäöü]+)\s+(\d{2,4})$/.exec(cleaned);
     if (m) {
       const mKey = m[1].toLowerCase();
@@ -234,7 +232,6 @@ window.XlsxPatcher = (function () {
       const parsed = parseCellRef(cells[i].getAttribute('r'));
       if (!parsed) continue;
       if (parsed.colIndex === colIdx) {
-        // Existing cell found: keep its exact style attribute (s="...")!
         return cells[i];
       }
       if (parsed.colIndex > colIdx) {
@@ -253,7 +250,6 @@ window.XlsxPatcher = (function () {
     const newCell = doc.createElementNS(MAIN_NS, 'c');
     newCell.setAttribute('r', targetRef);
 
-    // If the empty cell wasn't pre-created in XML, inherit style from an empty row below or the row above
     let styleAttr = null;
     const nextRowEl = rowNum < MAX_DATA_ROW ? findRowElement(sheetData, rowNum + 1) : null;
     const nextCell = findCellInRow(nextRowEl, colIdx);
@@ -276,7 +272,6 @@ window.XlsxPatcher = (function () {
     const serializer = new XMLSerializer();
     let out = serializer.serializeToString(doc);
 
-    // Guard against stray empty xmlns attributes
     if (out.includes('xmlns=""')) {
       throw new Error('Interner XML-Sicherheitsfehler (xmlns). Datei wurde aus Sicherheitsgründen nicht gespeichert.');
     }
@@ -290,100 +285,86 @@ window.XlsxPatcher = (function () {
     return out;
   }
 
-  /**
-   * Main entry point: appends (amount, label) into current month of "Ausgaben".
-   * @param {ArrayBuffer} arrayBuffer - Raw .xlsx bytes from Dropbox
-   * @param {number} amount - Numeric value (positive or negative)
-   * @param {string} label - Text description
-   * @param {Date} [referenceDate] - Defaults to current local date
-   * @returns {Promise<{ buffer: ArrayBuffer, info: Object }>}
-   */
-
-  function readRemainingForMonth(sheetDoc, sheetData, sharedStrings, kostenColIdx, bezColIdx, targetYear, targetMonth, monthNameDe) {
+  function readRemainingForMonth(sheetData, sharedStrings, kostenColIdx, bezColIdx, targetYear, targetMonth, monthNameDe) {
     const rows = getDirectChildrenByLocalName(sheetData, 'row');
-    let uebrigRowEl = null;
-    let uebrigRowNum = null;
+    const candidateCols = [kostenColIdx, bezColIdx, kostenColIdx - 1, bezColIdx + 1].filter(
+      (c, idx, arr) => Number.isFinite(c) && c >= 1 && arr.indexOf(c) === idx
+    );
 
-    // Search row-by-row for a label cell matching "Übrig" (exact or starts with "übrig")
+    // Search rows after header (row > SUB_HEADER_ROW) for a cell labeled "Übrig"
     for (let i = 0; i < rows.length; i++) {
       const rEl = rows[i];
       const rNum = parseInt(rEl.getAttribute('r'), 10);
       if (!Number.isFinite(rNum) || rNum <= SUB_HEADER_ROW) continue;
 
       const cells = getDirectChildrenByLocalName(rEl, 'c');
+      let uebrigLabelCol = null;
       for (let j = 0; j < cells.length; j++) {
         const raw = getCellRawValue(cells[j], sharedStrings);
         if (raw.kind === 'string') {
           const txt = String(raw.value || '').trim().toLowerCase();
           if (txt === 'übrig' || txt === 'uebrig' || txt.startsWith('übrig ') || txt.startsWith('übrig:')) {
-            uebrigRowEl = rEl;
-            uebrigRowNum = rNum;
+            const p = parseCellRef(cells[j].getAttribute('r'));
+            if (p) uebrigLabelCol = p.colIndex;
             break;
           }
         }
       }
-      if (uebrigRowEl) break;
-    }
 
-    if (!uebrigRowEl) {
-      return {
-        found: false,
-        value: null,
-        reason: `Zeile „Übrig“ im Reiter „${SHEET_NAME}“ nicht gefunden.`
-      };
-    }
+      if (uebrigLabelCol === null) continue;
 
-    // Candidate columns for this month: Kosten col, Bezeichnung col, or neighbors
-    const candidateCols = [kostenColIdx, bezColIdx, kostenColIdx - 1, bezColIdx + 1].filter(
-      (c, idx, arr) => Number.isFinite(c) && c >= 1 && arr.indexOf(c) === idx
-    );
+      // Check month columns first, plus the cell right next to the "Übrig" label
+      const rowCols = [...candidateCols];
+      if (!rowCols.includes(uebrigLabelCol + 1)) rowCols.push(uebrigLabelCol + 1);
+      if (uebrigLabelCol > 1 && !rowCols.includes(uebrigLabelCol - 1)) rowCols.push(uebrigLabelCol - 1);
 
-    // First look for a numeric or cached formula value in the month's own columns
-    for (let i = 0; i < candidateCols.length; i++) {
-      const colIdx = candidateCols[i];
-      const cell = findCellInRow(uebrigRowEl, colIdx);
-      if (!cell) continue;
-      const raw = getCellRawValue(cell, sharedStrings);
-      if (raw.kind === 'number' && Number.isFinite(raw.value)) {
-        const hasFormula = Boolean(getFirstDirectChild(cell, 'f'));
-        return {
-          found: true,
-          value: Math.round(raw.value * 100) / 100,
-          cellRef: indexToColLetters(colIdx) + uebrigRowNum,
-          row: uebrigRowNum,
-          hasFormula,
-          reason: ''
-        };
+      let foundFormulaCellRef = null;
+      for (let cIdx = 0; cIdx < rowCols.length; cIdx++) {
+        const colIdx = rowCols[cIdx];
+        const cell = findCellInRow(rEl, colIdx);
+        if (!cell) continue;
+        const raw = getCellRawValue(cell, sharedStrings);
+        if (raw.kind === 'number' && Number.isFinite(raw.value)) {
+          return {
+            found: true,
+            value: Math.round(raw.value * 100) / 100,
+            cellRef: indexToColLetters(colIdx) + rNum,
+            row: rNum,
+            hasFormula: Boolean(getFirstDirectChild(cell, 'f')),
+            reason: ''
+          };
+        }
+        if (!foundFormulaCellRef && getFirstDirectChild(cell, 'f')) {
+          foundFormulaCellRef = indexToColLetters(colIdx) + rNum;
+        }
       }
-    }
 
-    // Check if a formula cell exists in the month's columns without a cached <v> value yet
-    for (let i = 0; i < candidateCols.length; i++) {
-      const colIdx = candidateCols[i];
-      const cell = findCellInRow(uebrigRowEl, colIdx);
-      if (cell && getFirstDirectChild(cell, 'f')) {
+      if (foundFormulaCellRef) {
         return {
           found: false,
           value: null,
-          cellRef: indexToColLetters(colIdx) + uebrigRowNum,
-          row: uebrigRowNum,
+          cellRef: foundFormulaCellRef,
+          row: rNum,
           hasFormula: true,
-          reason: `„Übrig“ in Zelle ${indexToColLetters(colIdx)}${uebrigRowNum} hat noch keinen berechneten Wert (erst einmal in Excel öffnen und speichern).`
+          reason: `„Übrig“ in ${foundFormulaCellRef} hat noch keinen berechneten Wert (erst in Excel öffnen und speichern).`
         };
       }
+
+      return {
+        found: false,
+        value: null,
+        row: rNum,
+        reason: `Kein Zahlenwert unter „Übrig“ für ${monthNameDe} ${targetYear} (Zeile ${rNum}) gefunden.`
+      };
     }
 
     return {
       found: false,
       value: null,
-      row: uebrigRowNum,
-      reason: `Kein Wert unter „Übrig“ für ${monthNameDe} ${targetYear} (Zeile ${uebrigRowNum}) gefunden.`
+      reason: `Zeile „Übrig“ im Reiter „${SHEET_NAME}“ nicht gefunden.`
     };
   }
 
-  /**
-   * Reads the current "Übrig" value for the active calendar month without modifying the file.
-   */
   async function readCurrentMonthRemaining(arrayBuffer, referenceDate) {
     if (typeof JSZip === 'undefined') {
       throw new Error('Excel-Modul (JSZip) konnte nicht geladen werden.');
@@ -492,7 +473,7 @@ window.XlsxPatcher = (function () {
     }
 
     const remaining = readRemainingForMonth(
-      sheetDoc, sheetData, sharedStrings, kostenColIdx, bezColIdx, targetYear, targetMonth, monthNameDe
+      sheetData, sharedStrings, kostenColIdx, bezColIdx, targetYear, targetMonth, monthNameDe
     );
 
     return {
@@ -529,7 +510,6 @@ window.XlsxPatcher = (function () {
       throw new Error('Die Excel-Datei konnte nicht gelesen werden (ungültiges .xlsx-Format oder beschädigter Download).');
     }
 
-    // 1. Read workbook.xml & workbook.xml.rels
     const wbFile = zip.file('xl/workbook.xml');
     const relsFile = zip.file('xl/_rels/workbook.xml.rels');
     if (!wbFile || !relsFile) {
@@ -542,7 +522,6 @@ window.XlsxPatcher = (function () {
     const wbDoc = new DOMParser().parseFromString(wbXmlText, 'application/xml');
     const relsDoc = new DOMParser().parseFromString(relsXmlText, 'application/xml');
 
-    // Check 1904 date system
     const wbPrNodes = wbDoc.getElementsByTagNameNS('*', 'workbookPr');
     let is1904 = false;
     if (wbPrNodes.length > 0) {
@@ -550,7 +529,6 @@ window.XlsxPatcher = (function () {
       is1904 = (d1904 === '1' || d1904 === 'true');
     }
 
-    // Find "Ausgaben" sheet
     const sheets = wbDoc.getElementsByTagNameNS('*', 'sheet');
     let targetRid = null;
     for (let i = 0; i < sheets.length; i++) {
@@ -564,7 +542,6 @@ window.XlsxPatcher = (function () {
       throw new Error(`Der Reiter „${SHEET_NAME}“ wurde in deiner Excel-Datei nicht gefunden.`);
     }
 
-    // Resolve worksheet XML path
     const rels = relsDoc.getElementsByTagNameNS('*', 'Relationship');
     let sheetPath = null;
     for (let i = 0; i < rels.length; i++) {
@@ -578,11 +555,9 @@ window.XlsxPatcher = (function () {
       throw new Error(`Das Tabellenblatt „${SHEET_NAME}“ (${sheetPath || '?'}) konnte in der Datei nicht geöffnet werden.`);
     }
 
-    // 2. Read sharedStrings.xml (read-only!)
     const ssFile = zip.file('xl/sharedStrings.xml');
     const sharedStrings = ssFile ? parseSharedStrings(await ssFile.async('string')) : [];
 
-    // 3. Parse target worksheet XML
     const sheetXmlText = await zip.file(sheetPath).async('string');
     const sheetDoc = new DOMParser().parseFromString(sheetXmlText, 'application/xml');
     const parserErr = sheetDoc.getElementsByTagName('parsererror');
@@ -596,7 +571,6 @@ window.XlsxPatcher = (function () {
     }
     const sheetData = sheetDataNodes[0];
 
-    // 4. Strictly find current calendar month in Row 4
     const row4 = findRowElement(sheetData, MONTH_HEADER_ROW);
     if (!row4) {
       throw new Error(`Zeile ${MONTH_HEADER_ROW} (Monatsüberschriften) fehlt im Reiter „${SHEET_NAME}“.`);
@@ -629,7 +603,6 @@ window.XlsxPatcher = (function () {
       );
     }
 
-    // 5. Verify Row 5 headers ("Kosten" & "Bezeichnung")
     const row5 = findRowElement(sheetData, SUB_HEADER_ROW);
     if (!row5) {
       throw new Error(`Zeile ${SUB_HEADER_ROW} („Kosten“ / „Bezeichnung“) fehlt im Reiter „${SHEET_NAME}“.`);
@@ -660,7 +633,6 @@ window.XlsxPatcher = (function () {
       );
     }
 
-    // 6. Find next free row strictly within Rows 7..85 (append below last occupied row)
     let lastOccupiedRow = FIRST_DATA_ROW - 1;
     const allRows = getDirectChildrenByLocalName(sheetData, 'row');
     for (let i = 0; i < allRows.length; i++) {
@@ -680,7 +652,6 @@ window.XlsxPatcher = (function () {
       );
     }
 
-    // 7. Double-check target row cells are strictly empty before writing
     const targetRowEl = getOrCreateRow(sheetDoc, sheetData, targetRowNum);
     const existingK = findCellInRow(targetRowEl, kostenColIdx);
     const existingB = findCellInRow(targetRowEl, bezColIdx);
@@ -690,17 +661,14 @@ window.XlsxPatcher = (function () {
       );
     }
 
-    // 8. Write pure numeric value to Kosten cell (preserving s="...")
     const kostenCell = getOrCreateCell(sheetDoc, sheetData, targetRowEl, kostenColIdx, targetRowNum);
     kostenCell.removeAttribute('t');
     while (kostenCell.firstChild) kostenCell.removeChild(kostenCell.firstChild);
     const vEl = sheetDoc.createElementNS(MAIN_NS, 'v');
-    // Round to max 2 decimals to prevent floating-point noise (e.g. 18.500000000001)
     const cleanNum = Math.round(amount * 100) / 100;
     vEl.textContent = String(cleanNum);
     kostenCell.appendChild(vEl);
 
-    // 9. Write pure text value to Bezeichnung cell via inlineStr (preserving s="...")
     const bezCell = getOrCreateCell(sheetDoc, sheetData, targetRowEl, bezColIdx, targetRowNum);
     bezCell.setAttribute('t', 'inlineStr');
     while (bezCell.firstChild) bezCell.removeChild(bezCell.firstChild);
@@ -713,7 +681,6 @@ window.XlsxPatcher = (function () {
     isEl.appendChild(tEl);
     bezCell.appendChild(isEl);
 
-    // 10. Set fullCalcOnLoad="1" in workbook.xml so Excel recalculates Row 86+ sums on open
     const calcPrNodes = wbDoc.getElementsByTagNameNS('*', 'calcPr');
     if (calcPrNodes.length > 0) {
       calcPrNodes[0].setAttribute('fullCalcOnLoad', '1');
@@ -723,7 +690,6 @@ window.XlsxPatcher = (function () {
       wbDoc.documentElement.appendChild(calcPr);
     }
 
-    // 11. Serialize ONLY the modified worksheet XML and workbook.xml back into ZIP
     const newSheetXml = serializeXmlPreservingHeader(sheetDoc, sheetXmlText);
     const newWbXml = serializeXmlPreservingHeader(wbDoc, wbXmlText);
 
@@ -739,7 +705,7 @@ window.XlsxPatcher = (function () {
     const kostenRef = indexToColLetters(kostenColIdx) + targetRowNum;
     const bezRef = indexToColLetters(bezColIdx) + targetRowNum;
     const remaining = readRemainingForMonth(
-      sheetDoc, sheetData, sharedStrings, kostenColIdx, bezColIdx, targetYear, targetMonth, monthNameDe
+      sheetData, sharedStrings, kostenColIdx, bezColIdx, targetYear, targetMonth, monthNameDe
     );
 
     return {
