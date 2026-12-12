@@ -286,82 +286,60 @@ window.XlsxPatcher = (function () {
   }
 
   function readRemainingForMonth(sheetData, sharedStrings, kostenColIdx, bezColIdx, targetYear, targetMonth, monthNameDe) {
-    const rows = getDirectChildrenByLocalName(sheetData, 'row');
+    const UEBRIG_ROW = 89;
+    const uebrigRowEl = findRowElement(sheetData, UEBRIG_ROW);
+
+    if (!uebrigRowEl) {
+      return {
+        found: false,
+        value: null,
+        row: UEBRIG_ROW,
+        reason: `Zeile ${UEBRIG_ROW} („Übrig“) wurde im Reiter „${SHEET_NAME}“ nicht gefunden.`
+      };
+    }
+
+    // Prioritize the exact active month's columns first (Kosten col, Bezeichnung col), then immediate neighbors
     const candidateCols = [kostenColIdx, bezColIdx, kostenColIdx - 1, bezColIdx + 1].filter(
       (c, idx, arr) => Number.isFinite(c) && c >= 1 && arr.indexOf(c) === idx
     );
 
-    // Search rows after header (row > SUB_HEADER_ROW) for a cell labeled "Übrig"
-    for (let i = 0; i < rows.length; i++) {
-      const rEl = rows[i];
-      const rNum = parseInt(rEl.getAttribute('r'), 10);
-      if (!Number.isFinite(rNum) || rNum <= SUB_HEADER_ROW) continue;
-
-      const cells = getDirectChildrenByLocalName(rEl, 'c');
-      let uebrigLabelCol = null;
-      for (let j = 0; j < cells.length; j++) {
-        const raw = getCellRawValue(cells[j], sharedStrings);
-        if (raw.kind === 'string') {
-          const txt = String(raw.value || '').trim().toLowerCase();
-          if (txt === 'übrig' || txt === 'uebrig' || txt.startsWith('übrig ') || txt.startsWith('übrig:')) {
-            const p = parseCellRef(cells[j].getAttribute('r'));
-            if (p) uebrigLabelCol = p.colIndex;
-            break;
-          }
-        }
-      }
-
-      if (uebrigLabelCol === null) continue;
-
-      // Check month columns first, plus the cell right next to the "Übrig" label
-      const rowCols = [...candidateCols];
-      if (!rowCols.includes(uebrigLabelCol + 1)) rowCols.push(uebrigLabelCol + 1);
-      if (uebrigLabelCol > 1 && !rowCols.includes(uebrigLabelCol - 1)) rowCols.push(uebrigLabelCol - 1);
-
-      let foundFormulaCellRef = null;
-      for (let cIdx = 0; cIdx < rowCols.length; cIdx++) {
-        const colIdx = rowCols[cIdx];
-        const cell = findCellInRow(rEl, colIdx);
-        if (!cell) continue;
-        const raw = getCellRawValue(cell, sharedStrings);
-        if (raw.kind === 'number' && Number.isFinite(raw.value)) {
-          return {
-            found: true,
-            value: Math.round(raw.value * 100) / 100,
-            cellRef: indexToColLetters(colIdx) + rNum,
-            row: rNum,
-            hasFormula: Boolean(getFirstDirectChild(cell, 'f')),
-            reason: ''
-          };
-        }
-        if (!foundFormulaCellRef && getFirstDirectChild(cell, 'f')) {
-          foundFormulaCellRef = indexToColLetters(colIdx) + rNum;
-        }
-      }
-
-      if (foundFormulaCellRef) {
+    let foundFormulaCellRef = null;
+    for (let i = 0; i < candidateCols.length; i++) {
+      const colIdx = candidateCols[i];
+      const cell = findCellInRow(uebrigRowEl, colIdx);
+      if (!cell) continue;
+      const raw = getCellRawValue(cell, sharedStrings);
+      if (raw.kind === 'number' && Number.isFinite(raw.value)) {
         return {
-          found: false,
-          value: null,
-          cellRef: foundFormulaCellRef,
-          row: rNum,
-          hasFormula: true,
-          reason: `„Übrig“ in ${foundFormulaCellRef} hat noch keinen berechneten Wert (erst in Excel öffnen und speichern).`
+          found: true,
+          value: Math.round(raw.value * 100) / 100,
+          cellRef: indexToColLetters(colIdx) + UEBRIG_ROW,
+          row: UEBRIG_ROW,
+          hasFormula: Boolean(getFirstDirectChild(cell, 'f')),
+          reason: ''
         };
       }
+      if (!foundFormulaCellRef && getFirstDirectChild(cell, 'f')) {
+        foundFormulaCellRef = indexToColLetters(colIdx) + UEBRIG_ROW;
+      }
+    }
 
+    if (foundFormulaCellRef) {
       return {
         found: false,
         value: null,
-        row: rNum,
-        reason: `Kein Zahlenwert unter „Übrig“ für ${monthNameDe} ${targetYear} (Zeile ${rNum}) gefunden.`
+        cellRef: foundFormulaCellRef,
+        row: UEBRIG_ROW,
+        hasFormula: true,
+        reason: `„Übrig“ in ${foundFormulaCellRef} (Zeile ${UEBRIG_ROW}) hat noch keinen gespeicherten Formelwert (Datei einmal in Excel öffnen und speichern).`
       };
     }
 
     return {
       found: false,
       value: null,
-      reason: `Zeile „Übrig“ im Reiter „${SHEET_NAME}“ nicht gefunden.`
+      row: UEBRIG_ROW,
+      reason: `Kein Zahlenwert in Zeile ${UEBRIG_ROW} für ${monthNameDe} ${targetYear} gefunden.`
     };
   }
 
