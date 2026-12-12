@@ -616,6 +616,78 @@ html, body {
   color: var(--minus);
 }
 
+
+/* Remaining ("Übrig") Banner Card */
+.remaining-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 13px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.remaining-label {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  font-weight: 650;
+}
+
+.remaining-sub {
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-top: 2px;
+}
+
+.remaining-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.remaining-value {
+  font-size: 21px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.remaining-value.is-minus {
+  color: var(--minus);
+}
+
+.remaining-value.is-muted {
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.refresh-mini-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.refresh-mini-btn:hover {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+.refresh-mini-btn.spinning svg {
+  animation: spin 0.8s linear infinite;
+}
+
 /* Footer File Pill */
 .file-footer {
   margin-top: auto;

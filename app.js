@@ -46,6 +46,11 @@
   const doneCells = document.getElementById('doneCells');
   const nextEntryBtn = document.getElementById('nextEntryBtn');
 
+  const remainingMonthLabel = document.getElementById('remainingMonthLabel');
+  const remainingMeta = document.getElementById('remainingMeta');
+  const remainingValue = document.getElementById('remainingValue');
+  const refreshRemainingBtn = document.getElementById('refreshRemainingBtn');
+
   const sessionLog = document.getElementById('sessionLog');
   const sessionLogItems = document.getElementById('sessionLogItems');
 
@@ -250,6 +255,60 @@
     setStep(2);
   }
 
+  function renderRemainingResult(monthLabel, rem) {
+    if (remainingMonthLabel && monthLabel) {
+      remainingMonthLabel.textContent = monthLabel;
+    }
+    if (!rem || !rem.found || typeof rem.value !== 'number') {
+      remainingValue.textContent = 'Nicht verfügbar';
+      remainingValue.className = 'remaining-value is-muted';
+      remainingMeta.textContent = (rem && rem.reason) ? rem.reason : 'Kein Wert unter „Übrig“ gefunden.';
+      return;
+    }
+
+    remainingValue.textContent = formatEuro(rem.value);
+    remainingValue.className = 'remaining-value' + (rem.value < 0 ? ' is-minus' : '');
+    const cellInfo = rem.cellRef ? `Zelle ${rem.cellRef}` : `Zeile ${rem.row}`;
+    remainingMeta.textContent = rem.hasFormula
+      ? `${cellInfo} · Hinweis: Formelwert wird ggf. erst nach Öffnen in Excel aktualisiert`
+      : `Aktueller Stand (${cellInfo})`;
+  }
+
+  async function refreshRemainingFromExcel(silent = false) {
+    const now = new Date();
+    const fallbackMonth = `${window.XlsxPatcher.GERMAN_MONTHS[now.getMonth()]} ${now.getFullYear()}`;
+    remainingMonthLabel.textContent = fallbackMonth;
+
+    if (!window.DropboxClient.isConnected() || !navigator.onLine) {
+      remainingValue.textContent = '—';
+      remainingValue.className = 'remaining-value is-muted';
+      remainingMeta.textContent = !window.DropboxClient.isConnected()
+        ? 'Mit Dropbox verbinden, um „Übrig“ anzuzeigen.'
+        : 'Offline – Wert aktuell nicht abrufbar.';
+      return;
+    }
+
+    refreshRemainingBtn.classList.add('spinning');
+    remainingMeta.textContent = 'Lade „Übrig“ aus Excel…';
+
+    try {
+      const cfg = window.DropboxClient.loadConfig();
+      const targetPath = window.DropboxClient.normalizePath(cfg.filePath);
+      const { buffer } = await window.DropboxClient.downloadFile(targetPath);
+      const res = await window.XlsxPatcher.readCurrentMonthRemaining(buffer, now);
+      renderRemainingResult(res.monthLabel, res.remaining);
+    } catch (err) {
+      remainingValue.textContent = '—';
+      remainingValue.className = 'remaining-value is-muted';
+      remainingMeta.textContent = err && err.message ? err.message : 'Konnte „Übrig“ nicht laden.';
+      if (!silent) {
+        showAlert('„Übrig“ konnte nicht geladen werden', err.message);
+      }
+    } finally {
+      refreshRemainingBtn.classList.remove('spinning');
+    }
+  }
+
   // Step 2 -> Send to Excel
   async function handleSendToExcel() {
     if (isSending) return;
@@ -302,6 +361,9 @@
       doneAmount.textContent = formatEuro(info.amount);
       doneLabel.textContent = info.label;
       doneCells.textContent = `${info.monthLabel} · ${info.kostenRef} / ${info.bezRef}`;
+      if (info.remaining) {
+        renderRemainingResult(info.monthLabel, info.remaining);
+      }
 
       setStep('success');
     } catch (err) {
@@ -371,6 +433,7 @@
 
   sendToExcelBtn.addEventListener('click', handleSendToExcel);
   nextEntryBtn.addEventListener('click', resetForNextEntry);
+  refreshRemainingBtn.addEventListener('click', () => refreshRemainingFromExcel(false));
 
   openSettingsBtn.addEventListener('click', openSettings);
   closeSettingsBtn.addEventListener('click', closeSettings);
@@ -436,6 +499,7 @@
 
     updateConnectionUI();
     renderRecentChips();
+    refreshRemainingFromExcel(true);
     setStep(1);
   }
 

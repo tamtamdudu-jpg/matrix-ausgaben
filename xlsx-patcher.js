@@ -298,6 +298,209 @@ window.XlsxPatcher = (function () {
    * @param {Date} [referenceDate] - Defaults to current local date
    * @returns {Promise<{ buffer: ArrayBuffer, info: Object }>}
    */
+
+  function readRemainingForMonth(sheetDoc, sheetData, sharedStrings, kostenColIdx, bezColIdx, targetYear, targetMonth, monthNameDe) {
+    const rows = getDirectChildrenByLocalName(sheetData, 'row');
+    let uebrigRowEl = null;
+    let uebrigRowNum = null;
+
+    // Search row-by-row for a label cell matching "Übrig" (exact or starts with "übrig")
+    for (let i = 0; i < rows.length; i++) {
+      const rEl = rows[i];
+      const rNum = parseInt(rEl.getAttribute('r'), 10);
+      if (!Number.isFinite(rNum) || rNum <= SUB_HEADER_ROW) continue;
+
+      const cells = getDirectChildrenByLocalName(rEl, 'c');
+      for (let j = 0; j < cells.length; j++) {
+        const raw = getCellRawValue(cells[j], sharedStrings);
+        if (raw.kind === 'string') {
+          const txt = String(raw.value || '').trim().toLowerCase();
+          if (txt === 'übrig' || txt === 'uebrig' || txt.startsWith('übrig ') || txt.startsWith('übrig:')) {
+            uebrigRowEl = rEl;
+            uebrigRowNum = rNum;
+            break;
+          }
+        }
+      }
+      if (uebrigRowEl) break;
+    }
+
+    if (!uebrigRowEl) {
+      return {
+        found: false,
+        value: null,
+        reason: `Zeile „Übrig“ im Reiter „${SHEET_NAME}“ nicht gefunden.`
+      };
+    }
+
+    // Candidate columns for this month: Kosten col, Bezeichnung col, or neighbors
+    const candidateCols = [kostenColIdx, bezColIdx, kostenColIdx - 1, bezColIdx + 1].filter(
+      (c, idx, arr) => Number.isFinite(c) && c >= 1 && arr.indexOf(c) === idx
+    );
+
+    // First look for a numeric or cached formula value in the month's own columns
+    for (let i = 0; i < candidateCols.length; i++) {
+      const colIdx = candidateCols[i];
+      const cell = findCellInRow(uebrigRowEl, colIdx);
+      if (!cell) continue;
+      const raw = getCellRawValue(cell, sharedStrings);
+      if (raw.kind === 'number' && Number.isFinite(raw.value)) {
+        const hasFormula = Boolean(getFirstDirectChild(cell, 'f'));
+        return {
+          found: true,
+          value: Math.round(raw.value * 100) / 100,
+          cellRef: indexToColLetters(colIdx) + uebrigRowNum,
+          row: uebrigRowNum,
+          hasFormula,
+          reason: ''
+        };
+      }
+    }
+
+    // Check if a formula cell exists in the month's columns without a cached <v> value yet
+    for (let i = 0; i < candidateCols.length; i++) {
+      const colIdx = candidateCols[i];
+      const cell = findCellInRow(uebrigRowEl, colIdx);
+      if (cell && getFirstDirectChild(cell, 'f')) {
+        return {
+          found: false,
+          value: null,
+          cellRef: indexToColLetters(colIdx) + uebrigRowNum,
+          row: uebrigRowNum,
+          hasFormula: true,
+          reason: `„Übrig“ in Zelle ${indexToColLetters(colIdx)}${uebrigRowNum} hat noch keinen berechneten Wert (erst einmal in Excel öffnen und speichern).`
+        };
+      }
+    }
+
+    return {
+      found: false,
+      value: null,
+      row: uebrigRowNum,
+      reason: `Kein Wert unter „Übrig“ für ${monthNameDe} ${targetYear} (Zeile ${uebrigRowNum}) gefunden.`
+    };
+  }
+
+  /**
+   * Reads the current "Übrig" value for the active calendar month without modifying the file.
+   */
+  async function readCurrentMonthRemaining(arrayBuffer, referenceDate) {
+    if (typeof JSZip === 'undefined') {
+      throw new Error('Excel-Modul (JSZip) konnte nicht geladen werden.');
+    }
+
+    const now = referenceDate || new Date();
+    const targetYear = now.getFullYear();
+    const targetMonth = now.getMonth() + 1;
+    const monthNameDe = GERMAN_MONTHS[targetMonth - 1];
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const expectedDateStr = `01.${pad2(targetMonth)}.${targetYear}`;
+
+    const zip = await JSZip.loadAsync(arrayBuffer);
+    const wbFile = zip.file('xl/workbook.xml');
+    const relsFile = zip.file('xl/_rels/workbook.xml.rels');
+    if (!wbFile || !relsFile) {
+      throw new Error('Ungültige Excel-Struktur: workbook.xml fehlt.');
+    }
+
+    const wbDoc = new DOMParser().parseFromString(await wbFile.async('string'), 'application/xml');
+    const relsDoc = new DOMParser().parseFromString(await relsFile.async('string'), 'application/xml');
+
+    const wbPrNodes = wbDoc.getElementsByTagNameNS('*', 'workbookPr');
+    const is1904 = wbPrNodes.length > 0 && (wbPrNodes[0].getAttribute('date1904') === '1' || wbPrNodes[0].getAttribute('date1904') === 'true');
+
+    const sheets = wbDoc.getElementsByTagNameNS('*', 'sheet');
+    let targetRid = null;
+    for (let i = 0; i < sheets.length; i++) {
+      const name = (sheets[i].getAttribute('name') || '').trim();
+      if (name.toLowerCase() === SHEET_NAME.toLowerCase()) {
+        targetRid = sheets[i].getAttributeNS(REL_NS, 'id') || sheets[i].getAttribute('r:id');
+        break;
+      }
+    }
+    if (!targetRid) {
+      throw new Error(`Der Reiter „${SHEET_NAME}“ wurde in deiner Excel-Datei nicht gefunden.`);
+    }
+
+    const rels = relsDoc.getElementsByTagNameNS('*', 'Relationship');
+    let sheetPath = null;
+    for (let i = 0; i < rels.length; i++) {
+      if (rels[i].getAttribute('Id') === targetRid) {
+        const target = (rels[i].getAttribute('Target') || '').replace(/^\.\//, '');
+        sheetPath = target.startsWith('/') ? target.slice(1) : (target.startsWith('xl/') ? target : 'xl/' + target);
+        break;
+      }
+    }
+    if (!sheetPath || !zip.file(sheetPath)) {
+      throw new Error(`Das Tabellenblatt „${SHEET_NAME}“ konnte nicht geöffnet werden.`);
+    }
+
+    const ssFile = zip.file('xl/sharedStrings.xml');
+    const sharedStrings = ssFile ? parseSharedStrings(await ssFile.async('string')) : [];
+
+    const sheetDoc = new DOMParser().parseFromString(await zip.file(sheetPath).async('string'), 'application/xml');
+    const sheetDataNodes = sheetDoc.getElementsByTagNameNS('*', 'sheetData');
+    if (sheetDataNodes.length === 0) {
+      throw new Error('Keine Tabellendaten im Reiter „Ausgaben“ gefunden.');
+    }
+    const sheetData = sheetDataNodes[0];
+
+    const row4 = findRowElement(sheetData, MONTH_HEADER_ROW);
+    if (!row4) {
+      throw new Error(`Zeile ${MONTH_HEADER_ROW} fehlt im Reiter „${SHEET_NAME}“.`);
+    }
+
+    let matchedColIdx = null;
+    const row4Cells = getDirectChildrenByLocalName(row4, 'c');
+    for (let i = 0; i < row4Cells.length; i++) {
+      const parsedRef = parseCellRef(row4Cells[i].getAttribute('r'));
+      if (!parsedRef) continue;
+      const raw = getCellRawValue(row4Cells[i], sharedStrings);
+      let ym = null;
+      if (raw.kind === 'number') ym = excelSerialToYearMonth(raw.value, is1904);
+      else if (raw.kind === 'string') ym = parseTextDateToYearMonth(raw.value);
+
+      if (ym && ym.year === targetYear && ym.month === targetMonth) {
+        matchedColIdx = parsedRef.colIndex;
+        break;
+      }
+    }
+
+    if (matchedColIdx === null) {
+      throw new Error(
+        `Aktueller Monat fehlt in Excel: Für „${monthNameDe} ${targetYear}“ (Datum ${expectedDateStr}) wurde in Zeile 4 des Reiters „${SHEET_NAME}“ noch keine Spalte gefunden.`
+      );
+    }
+
+    const row5 = findRowElement(sheetData, SUB_HEADER_ROW);
+    const readRow5Text = (colIdx) => {
+      const c = findCellInRow(row5, colIdx);
+      return String(getCellRawValue(c, sharedStrings).value || '').trim().toLowerCase();
+    };
+    const hMatched = readRow5Text(matchedColIdx);
+    const hNext = readRow5Text(matchedColIdx + 1);
+    const hPrev = matchedColIdx > 1 ? readRow5Text(matchedColIdx - 1) : '';
+
+    let kostenColIdx = matchedColIdx;
+    let bezColIdx = matchedColIdx + 1;
+    if (hMatched.includes('kosten') && hNext.includes('bezeichnung')) {
+      kostenColIdx = matchedColIdx;
+      bezColIdx = matchedColIdx + 1;
+    } else if (hMatched.includes('bezeichnung') && hPrev.includes('kosten')) {
+      kostenColIdx = matchedColIdx - 1;
+      bezColIdx = matchedColIdx;
+    }
+
+    const remaining = readRemainingForMonth(
+      sheetDoc, sheetData, sharedStrings, kostenColIdx, bezColIdx, targetYear, targetMonth, monthNameDe
+    );
+
+    return {
+      monthLabel: `${monthNameDe} ${targetYear}`,
+      remaining
+    };
+  }
+
   async function appendExpense(arrayBuffer, amount, label, referenceDate) {
     if (typeof JSZip === 'undefined') {
       throw new Error('Excel-Modul (JSZip) konnte nicht geladen werden. Bitte prüfe deine Internetverbindung und lade die App neu.');
@@ -535,6 +738,9 @@ window.XlsxPatcher = (function () {
 
     const kostenRef = indexToColLetters(kostenColIdx) + targetRowNum;
     const bezRef = indexToColLetters(bezColIdx) + targetRowNum;
+    const remaining = readRemainingForMonth(
+      sheetDoc, sheetData, sharedStrings, kostenColIdx, bezColIdx, targetYear, targetMonth, monthNameDe
+    );
 
     return {
       buffer: outBuffer,
@@ -545,13 +751,15 @@ window.XlsxPatcher = (function () {
         kostenRef,
         bezRef,
         amount: cleanNum,
-        label: cleanLabel
+        label: cleanLabel,
+        remaining
       }
     };
   }
 
   return {
     appendExpense,
+    readCurrentMonthRemaining,
     GERMAN_MONTHS
   };
 })();

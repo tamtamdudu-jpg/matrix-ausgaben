@@ -45,6 +45,24 @@
       <div id="pillStep3" class="step-pill">3 · Excel</div>
     </nav>
 
+    <!-- Current Month "Übrig" Display -->
+    <section id="remainingCard" class="remaining-card" aria-live="polite">
+      <div>
+        <div class="remaining-label">Übrig · <span id="remainingMonthLabel">aktueller Monat</span></div>
+        <div id="remainingMeta" class="remaining-sub">Wird aus Excel geladen…</div>
+      </div>
+      <div class="remaining-right">
+        <span id="remainingValue" class="remaining-value is-muted">—</span>
+        <button id="refreshRemainingBtn" class="refresh-mini-btn" type="button" aria-label="Übrig-Wert aktualisieren" title="Wert aus Excel neu laden">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <polyline points="1 20 1 14 7 14"></polyline>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+          </svg>
+        </button>
+      </div>
+    </section>
+
     <!-- Error / Setup Alert Banner -->
     <div id="alertBox" class="alert-box" role="alert">
       <div class="alert-icon" aria-hidden="true">
